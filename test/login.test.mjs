@@ -198,6 +198,78 @@ test("required verification yields structured user-action reason", async (t) => 
   browser.evaluate = async () => ({ state: "verification_required" });
   await assert.rejects(browser.performLoginRecovery({ identity }, { interval: 0 }), { code: "LOGIN_VERIFICATION_REQUIRED", requiresUserAction: true });
 });
+
+test('an optional prompt can stay on Passport after Skip while the fresh tab verifies login', async t => {
+  const browser = await session(t);
+  await browser.rememberIdentity(identity);
+  let created = 0;
+  let step = 0;
+  browser.targets = async () => [passportPage, ...(created ? [consolePage] : [])];
+  browser.createPage = async url => { assert.equal(url, consolePage.url); created++; return consolePage.id; };
+  browser.evaluate = async () => ({ state: ['submitted', 'skipped'][step++] || 'waiting' });
+  browser.fetchCurrentUser = async page => { assert.equal(page.id, consolePage.id); return identity; };
+  assert.deepEqual(await browser.performLoginRecovery({ identity }, { interval: 0 }), identity);
+  assert.equal(created, 1);
+});
+
+test('a submitted form that stays on Passport is confirmed after a grace period', async t => {
+  const browser = await session(t);
+  let clock = 0;
+  browser.dependencies.now = () => clock;
+  browser.dependencies.sleep = async ms => { clock += ms; };
+  let opened = 0;
+  let submitted = false;
+  browser.targets = async () => [passportPage, ...(opened ? [consolePage] : [])];
+  browser.evaluate = async () => {
+    if (submitted) return { state: 'waiting' };
+    submitted = true;
+    return { state: 'submitted' };
+  };
+  browser.createPage = async () => { assert.ok(clock >= 5000); opened++; return consolePage.id; };
+  browser.fetchCurrentUser = async () => identity;
+  assert.deepEqual(await browser.performLoginRecovery({ identity }), identity);
+  assert.equal(opened, 1);
+});
+
+for (const outcome of ['verified', 'timeout', 'changed account']) {
+  test(`a stuck login callback opens one confirmation tab: ${outcome}`, async t => {
+    const browser = await session(t);
+    await browser.rememberIdentity(identity);
+    const stale = { ...consolePage, id: 'old' };
+    const callback = { ...consolePage, id: passportPage.id };
+    const fresh = { ...consolePage, id: 'confirmation' };
+    let submissions = 0;
+    let opened = 0;
+    const probes = [];
+    browser.targets = async () => [stale, submissions ? callback : passportPage, ...(opened ? [fresh] : [])];
+    browser.evaluate = async page => {
+      assert.equal(page.id, passportPage.id);
+      submissions++;
+      return { state: 'submitted' };
+    };
+    browser.createPage = async url => {
+      assert.equal(url, consolePage.url);
+      opened++;
+      return fresh.id;
+    };
+    browser.fetchCurrentUser = async page => {
+      probes.push(page.id);
+      if (page.id !== fresh.id || outcome === 'timeout') throw new LoginError('CONSOLE_UNRESPONSIVE', 'timeout');
+      return outcome === 'verified' ? identity : { ...identity, userId: 'other' };
+    };
+    const attempt = browser.performLoginRecovery({ identity }, { interval: 0 });
+    if (outcome === 'verified') {
+      assert.deepEqual(await attempt, identity);
+      assert.equal(browser.runtimeAdapter.selectConsoleTarget(await browser.targets()), fresh);
+    } else {
+      await assert.rejects(attempt, { code: outcome === 'timeout' ? 'CONSOLE_UNRESPONSIVE' : 'LOGIN_ACCOUNT_CHANGED' });
+    }
+    assert.deepEqual(probes, [stale.id, callback.id, fresh.id]);
+    assert.equal(submissions, 1);
+    assert.equal(opened, 1);
+    assert.deepEqual((await browser.loginState()).identity, identity);
+  });
+}
 test("redirect or timeout alone never proves successful login", async (t) => {
   const browser = await session(t); browser.targets = async () => [passportPage]; browser.evaluate = async () => ({ state: "waiting" });
   await assert.rejects(browser.performLoginRecovery({ identity }, { timeout: 5, interval: 1 }), { code: "LOGIN_INTERACTION_REQUIRED" });
