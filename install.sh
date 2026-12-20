@@ -64,6 +64,8 @@ for item in bin lib web docs examples scripts package.json README.md install.sh 
 done
 chmod +x "$APP/bin/aicp.mjs" "$APP/aicp" "$APP/start-gui.sh" "$APP/install.sh" "$APP/uninstall.sh"
 if [ -e "$APP/scripts/install-remote-ui-debian.sh" ]; then chmod +x "$APP/scripts/install-remote-ui-debian.sh"; fi
+if [ -e "$APP/scripts/aicp-keepalive.mjs" ]; then chmod +x "$APP/scripts/aicp-keepalive.mjs"; fi
+if [ -e "$APP/scripts/install-keepalive-systemd.sh" ]; then chmod +x "$APP/scripts/install-keepalive-systemd.sh"; fi
 
 LAUNCHER="$BIN/aicp"
 printf '#!/usr/bin/env sh\nexec node "%s/bin/aicp.mjs" "$@"\n' "$APP" > "$LAUNCHER"
