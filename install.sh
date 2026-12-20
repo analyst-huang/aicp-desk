@@ -2,9 +2,11 @@
 set -eu
 
 NO_SHORTCUT=0
+KEEP_BROWSER=0
 for argument in "$@"; do
   case "$argument" in
     --no-shortcut) NO_SHORTCUT=1 ;;
+    --keep-browser) KEEP_BROWSER=1 ;;
     *) printf 'Unknown option: %s\n' "$argument" >&2; exit 2 ;;
   esac
 done
@@ -35,7 +37,7 @@ case "$APP" in
   ""|/|"$HOME") printf 'Unsafe installation path: %s\n' "$APP" >&2; exit 1 ;;
 esac
 
-if [ "$SYSTEM" = "Linux" ] && [ -e "$APP/bin/aicp.mjs" ]; then
+if [ "$KEEP_BROWSER" -eq 0 ] && [ "$SYSTEM" = "Linux" ] && [ -e "$APP/bin/aicp.mjs" ]; then
   node "$APP/bin/aicp.mjs" remote-ui stop --all --yes >/dev/null 2>&1 || true
 fi
 
