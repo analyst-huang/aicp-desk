@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -95,7 +96,7 @@ function countTrailingFailures(lines) {
 }
 
 async function writeLinesAtomic(filePath, lines) {
-  const temp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const temp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(temp, `${lines.join('\n')}\n`, 'utf8');
   await rename(temp, filePath);
 }
@@ -169,7 +170,7 @@ export async function runKeepalive({
       message: authenticationError || 'AICP session requires attention',
       action: requiresUserAction
         ? 'Check the dedicated Edge window or run `aicp login --yes` to complete interactive sign-in/verification.'
-        : 'Check `aicp session` and `~/.local/state/aicp-cli/keepalive.jsonl` on h145.',
+        : 'Check `aicp session` and `keepalive.jsonl` in the AICP state directory.',
     });
   }
 
