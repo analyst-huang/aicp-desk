@@ -348,3 +348,150 @@ test("manual authentication retains the last recovery failure and stage", async 
   assert.equal(record.stage, "credentials_missing");
   assert.equal(record.code, "LOGIN_CREDENTIALS_REQUIRED");
 });
+
+test("IAM missing username is restored from expectedUsername once Edge autofills password", () => {
+  const page = fixture();
+  page.elements.account_id.value = "parent";
+  page.elements.username.value = "";
+  const result = page.run({ accountId: "parent", expectedUsername: "alice" });
+  assert.equal(result.state, "submitted");
+  assert.equal(page.elements.username.value, "alice");
+  assert.deepEqual(page.counts(), [1, 0]);
+});
+
+test("IAM parent account leaked into username is corrected only when matching account_id", () => {
+  const leaked = fixture();
+  leaked.elements.account_id.value = "parent";
+  leaked.elements.username.value = "parent";
+  assert.equal(leaked.run({ accountId: "parent", expectedUsername: "alice" }).state, "submitted");
+  assert.equal(leaked.elements.username.value, "alice");
+  assert.deepEqual(leaked.counts(), [1, 0]);
+
+  const differentUser = fixture();
+  differentUser.elements.account_id.value = "parent";
+  differentUser.elements.username.value = "charlie";
+  assert.equal(differentUser.run({ accountId: "parent", expectedUsername: "alice" }).state, "account_selection_required");
+  assert.deepEqual(differentUser.counts(), [0, 0]);
+});
+
+test("focusLoginField clicks and selects native autofill suggestion via ArrowDown and Enter", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aicp-focus-test-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const calls = [];
+  const browser = new BrowserSession({ debugPort: 9337, consoleUrl: consolePage.url }, {
+    sleep: async () => {},
+    connect: async () => ({
+      send: async (method, params) => { calls.push({ method, params }); return {}; },
+      close: () => { calls.push({ method: "close" }); },
+    }),
+  });
+  await browser.runtimeAdapter.focusLoginField(passportPage, { x: 100, y: 200 });
+  assert.deepEqual(
+    calls.map(c => c.method === "Input.dispatchKeyEvent" ? `${c.params.type}:${c.params.key}` : c.method === "Input.dispatchMouseEvent" ? c.params.type : c.method),
+    ["Page.bringToFront", "mousePressed", "mouseReleased", "rawKeyDown:ArrowDown", "keyUp:ArrowDown", "rawKeyDown:Enter", "char:Enter", "keyUp:Enter", "close"],
+  );
+
+  // Password field click must never send ArrowDown+Enter when selectSuggestion is false
+  calls.length = 0;
+  await browser.runtimeAdapter.focusLoginField(passportPage, { x: 100, y: 260 }, { selectSuggestion: false });
+  assert.deepEqual(
+    calls.map(c => c.method === "Input.dispatchMouseEvent" ? c.params.type : c.method),
+    ["Page.bringToFront", "mousePressed", "mouseReleased", "close"],
+  );
+});
+
+test("recovery passes selectSuggestion=false for password fields and true for text fields", async (t) => {
+  const browser = await session(t); await browser.rememberIdentity(identity);
+  const focusCalls = [];
+  let step = 0;
+  browser.targets = async () => step >= 3 ? [consolePage] : [passportPage];
+  browser.evaluate = async () => ++step === 1
+    ? { state: "credentials_missing", field: "username", missingFields: ["username", "password"], focus: { x: 10, y: 20 } }
+    : step === 2
+      ? { state: "credentials_missing", field: "password", missingFields: ["password"], focus: { x: 10, y: 50 } }
+      : { state: "submitted", accountId: "parent" };
+  browser.focusLoginField = async (_target, point, options) => { focusCalls.push({ point, options }); };
+  browser.fetchCurrentUser = async () => identity;
+  assert.deepEqual(await browser.performLoginRecovery({ identity }, { interval: 0 }), identity);
+  assert.deepEqual(focusCalls, [
+    { point: { x: 10, y: 20 }, options: { selectSuggestion: true } },
+    { point: { x: 10, y: 50 }, options: { selectSuggestion: false } },
+  ]);
+});
+
+test("recovery allows one delayed focus retry after 2s when async autofill attaches late", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aicp-retry-focus-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  let clock = 1000;
+  const browser = new BrowserSession({ debugPort: 9337, consoleUrl: consolePage.url }, {
+    now: () => clock,
+    sleep: async () => { clock += 1200; },
+    readSavedParentAccount: async () => "parent",
+  });
+  browser.paths.home = home;
+  browser.paths.browserProfile = path.join(home, "edge-profile");
+  browser.authStatePath = path.join(home, "login-state.json");
+  await browser.rememberIdentity(identity);
+  let step = 0;
+  const focusedAt = [];
+  browser.targets = async () => step >= 4 ? [consolePage] : [passportPage];
+  browser.evaluate = async () => ++step < 4
+    ? { state: "credentials_missing", field: "username", missingFields: ["username"], focus: { x: 10, y: 20 } }
+    : { state: "submitted", accountId: "parent" };
+  browser.focusLoginField = async () => focusedAt.push(clock);
+  browser.fetchCurrentUser = async () => identity;
+  assert.deepEqual(await browser.performLoginRecovery({ identity }, { interval: 10 }), identity);
+  assert.equal(focusedAt.length, 2);
+  assert.ok(focusedAt[1] - focusedAt[0] >= 2000);
+});
+
+test("loginUrl resolves IAM parent account from Saved info when login-state omits accountId", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aicp-login-url-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const browser = new BrowserSession({ debugPort: 9337, consoleUrl: consolePage.url }, {
+    readSavedParentAccount: async () => "parent",
+  });
+  browser.paths.home = home;
+  browser.paths.browserProfile = path.join(home, "edge-profile");
+  browser.authStatePath = path.join(home, "login-state.json");
+  await browser.rememberIdentity(identity);
+  const url = new URL(await browser.authenticationAdapter.loginUrl());
+  assert.equal(url.pathname, "/iam-login.html");
+  assert.equal(url.searchParams.get("account_id"), "parent");
+});
+
+test("recovery closes superseded CLI-created passport tab once confirmation tab verifies", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "aicp-close-passport-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  let clock = 1000;
+  const browser = new BrowserSession({ debugPort: 9337, consoleUrl: consolePage.url }, {
+    now: () => clock,
+    sleep: async () => { clock += 6000; },
+  });
+  browser.paths.home = home;
+  browser.paths.browserProfile = path.join(home, "edge-profile");
+  browser.authStatePath = path.join(home, "login-state.json");
+  await browser.rememberIdentity(identity);
+  const closed = [];
+  let created = 0;
+  const createdPassport = { ...passportPage, id: "created-passport" };
+  const confirmedConsole = { ...consolePage, id: "confirmed-console" };
+  browser.runtimeAdapter.closeTarget = async (id) => { closed.push(id); };
+  browser.createPage = async (url) => {
+    created += 1;
+    return url.includes("passport") ? createdPassport.id : confirmedConsole.id;
+  };
+  browser.targets = async () => created === 0
+    ? []
+    : created === 1
+      ? [createdPassport]
+      : [createdPassport, confirmedConsole];
+  browser.evaluate = async () => ({ state: "submitted", accountId: "parent" });
+  browser.fetchCurrentUser = async (page) => {
+    assert.equal(page.id, confirmedConsole.id);
+    return identity;
+  };
+  assert.deepEqual(await browser.performLoginRecovery({ identity }, { interval: 10 }), identity);
+  assert.equal(created, 2);
+  assert.deepEqual(closed, [createdPassport.id]);
+});
